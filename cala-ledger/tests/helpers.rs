@@ -1,9 +1,18 @@
 #![allow(dead_code)]
 use rand::distr::{Alphanumeric, SampleString};
+use tokio::sync::Mutex;
 
 use cala_ledger::{
     account::*, account_set::NewAccountSet, journal::*, primitives::BalanceRollup, tx_template::*,
 };
+
+/// Serializes outbox-driven EC rollups across integration tests that share `PG_CON`.
+static EC_ROLLUP_TEST_MUTEX: Mutex<()> = Mutex::const_new(());
+
+/// Hold for the whole test when posting to EC sets before an explicit rollup.
+pub async fn ec_rollup_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    EC_ROLLUP_TEST_MUTEX.lock().await
+}
 
 pub async fn init_pool() -> anyhow::Result<sqlx::PgPool> {
     init_pool_with(sqlx::postgres::PgPoolOptions::new()).await
@@ -16,9 +25,60 @@ pub async fn init_pool_with(
 ) -> anyhow::Result<sqlx::PgPool> {
     let pg_con = std::env::var("PG_CON").unwrap();
     let pool = options.connect(&pg_con).await?;
-    use job::IncludeMigrations;
-    sqlx::migrate!().include_job_migrations().run(&pool).await?;
+    sqlx::migrate!().run(&pool).await?;
     Ok(pool)
+}
+
+/// Dedicated DB per call so outbox rollups do not cross-contaminate parallel tests.
+pub async fn init_isolated_pool_with(
+    options: sqlx::postgres::PgPoolOptions,
+) -> anyhow::Result<sqlx::PgPool> {
+    let pg_con = std::env::var("PG_CON")?;
+    let admin_pool = sqlx::PgPool::connect(&pg_con).await?;
+    let db_name = format!(
+        "cala_test_{}",
+        Alphanumeric
+            .sample_string(&mut rand::rng(), 12)
+            .to_lowercase()
+    );
+    sqlx::query(&format!(r#"CREATE DATABASE "{db_name}""#))
+        .execute(&admin_pool)
+        .await?;
+    let (base, _) = pg_con
+        .rsplit_once('/')
+        .expect("PG_CON has a database name");
+    let pool = options
+        .connect(&format!("{base}/{db_name}"))
+        .await?;
+    sqlx::migrate!().run(&pool).await?;
+    Ok(pool)
+}
+
+pub async fn init_isolated_pool() -> anyhow::Result<sqlx::PgPool> {
+    init_isolated_pool_with(sqlx::postgres::PgPoolOptions::new()).await
+}
+
+/// Catch up eventually-consistent account set balances from the outbox stream.
+pub async fn sync_ec_balances(cala: &cala_ledger::CalaLedger) -> anyhow::Result<()> {
+    let _guard = ec_rollup_test_lock().await;
+    cala.ec_balance_rollup().sync().await?;
+    Ok(())
+}
+
+/// Outbox rollup without the shared-test mutex — only on an [`init_isolated_pool`].
+pub async fn sync_ec_balances_concurrent(
+    cala: &cala_ledger::CalaLedger,
+) -> anyhow::Result<()> {
+    cala.ec_balance_rollup().sync().await?;
+    Ok(())
+}
+
+/// Rollup while already holding [`ec_rollup_test_lock`].
+pub async fn sync_ec_balances_in_guard(
+    cala: &cala_ledger::CalaLedger,
+) -> anyhow::Result<()> {
+    cala.ec_balance_rollup().sync().await?;
+    Ok(())
 }
 
 pub fn test_journal() -> NewJournal {

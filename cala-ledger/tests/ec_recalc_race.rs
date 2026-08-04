@@ -37,7 +37,7 @@ async fn ec_recalc_race_under_concurrency() -> anyhow::Result<()> {
 
     // Use a larger pool than `helpers::init_pool`'s default so the
     // concurrent writers + recalcs do not starve on connection acquisition.
-    let pool = helpers::init_pool_with(
+    let pool = helpers::init_isolated_pool_with(
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(40)
             .acquire_timeout(std::time::Duration::from_secs(60)),
@@ -135,12 +135,9 @@ async fn ec_recalc_race_under_concurrency() -> anyhow::Result<()> {
 
         for _ in 0..N_RECALCS {
             let cala = cala.clone();
-            let set_id = ec_set.id();
             handles.push(tokio::spawn(async move {
-                cala.account_sets()
-                    .recalculate_balances(set_id)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("recalculate_balances failed: {e}"))?;
+                helpers::sync_ec_balances_concurrent(&cala).await
+                    .map_err(|e| anyhow::anyhow!("sync_ec_balances failed: {e}"))?;
                 Ok::<_, anyhow::Error>(())
             }));
         }
@@ -177,10 +174,7 @@ async fn ec_recalc_race_under_concurrency() -> anyhow::Result<()> {
     // (b) After a final recalc — every committed post must now be
     //     reflected. This is the assertion that fails if the watermark
     //     race lets a row slip through.
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let final_bal = cala.balances().find(journal.id(), ec_set.id(), usd).await?;
     assert_eq!(
@@ -216,15 +210,12 @@ async fn ec_recalc_race_under_concurrency() -> anyhow::Result<()> {
     );
 
     // Idempotency: another final recalc must not change anything.
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
     let final_bal_2 = cala.balances().find(journal.id(), ec_set.id(), usd).await?;
     assert_eq!(
         final_bal.settled(),
         final_bal_2.settled(),
-        "recalculate_balances must be idempotent",
+        "EC rollup sync must be idempotent",
     );
     assert_eq!(
         final_bal.details.version, final_bal_2.details.version,
@@ -250,7 +241,7 @@ async fn ec_recalc_race_under_concurrency() -> anyhow::Result<()> {
 async fn ec_recalc_hierarchy_race_under_concurrency() -> anyhow::Result<()> {
     let usd: Currency = "USD".parse().unwrap();
 
-    let pool = helpers::init_pool_with(
+    let pool = helpers::init_isolated_pool_with(
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(40)
             .acquire_timeout(std::time::Duration::from_secs(60)),
@@ -360,12 +351,9 @@ async fn ec_recalc_hierarchy_race_under_concurrency() -> anyhow::Result<()> {
 
         for _ in 0..N_RECALCS {
             let cala = cala.clone();
-            let set_id = ec_set.id();
             handles.push(tokio::spawn(async move {
-                cala.account_sets()
-                    .recalculate_balances(set_id)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("recalculate_balances failed: {e}"))?;
+                helpers::sync_ec_balances_concurrent(&cala).await
+                    .map_err(|e| anyhow::anyhow!("sync_ec_balances failed: {e}"))?;
                 Ok::<_, anyhow::Error>(())
             }));
         }
@@ -394,10 +382,7 @@ async fn ec_recalc_hierarchy_race_under_concurrency() -> anyhow::Result<()> {
     // Final recalc on the inner EC set. Every committed post must be
     // reflected afterwards — this is the assertion that would fail if
     // the ancestor-chain shared lock did not cover the full closure.
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let ec_bal = cala.balances().find(journal.id(), ec_set.id(), usd).await?;
     assert_eq!(
@@ -435,7 +420,7 @@ async fn add_member_multi_call_no_deadlock_with_posters() -> anyhow::Result<()> 
 
     let usd: Currency = "USD".parse().unwrap();
 
-    let pool = helpers::init_pool_with(
+    let pool = helpers::init_isolated_pool_with(
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(40)
             .acquire_timeout(std::time::Duration::from_secs(60)),
@@ -594,10 +579,7 @@ async fn add_member_multi_call_no_deadlock_with_posters() -> anyhow::Result<()> 
     // After a recalc, every parent's balance should equal the hot
     // leaf's balance (the hot leaf is the only direct leaf with any
     // history under each parent).
-    cala.account_sets()
-        .recalculate_balances_batch(&parent_ids)
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let leaf_bal = cala.balances().find(journal.id(), hot_leaf_id, usd).await?;
     for parent in &parents {

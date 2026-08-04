@@ -36,6 +36,7 @@ es-entity = { workspace = true }
 job = { workspace = true }
 obix = { workspace = true }
 
+async-trait = "0.1"
 cached = { workspace = true }
 chrono = { workspace = true }
 derive_builder = { workspace = true }

@@ -1,8 +1,11 @@
 pub mod config;
 pub mod error;
 
+use std::sync::Arc;
+
 use es_entity::clock::ClockHandle;
 use sqlx::PgPool;
+use tokio::sync::Mutex;
 pub use tracing::instrument;
 use tracing::Instrument;
 
@@ -13,6 +16,7 @@ use crate::{
     account::Accounts,
     account_set::AccountSets,
     balance::Balances,
+    ec_rollup::ExecutionState,
     entry::Entries,
     journal::Journals,
     outbox::OutboxPublisher,
@@ -35,6 +39,7 @@ pub struct CalaLedger {
     velocities: Velocities,
     balances: Balances,
     publisher: OutboxPublisher,
+    ec_rollup_state: Arc<Mutex<ExecutionState>>,
 }
 
 impl CalaLedger {
@@ -84,7 +89,16 @@ impl CalaLedger {
             velocities,
             pool,
             clock,
+            ec_rollup_state: Arc::new(Mutex::new(ExecutionState::default())),
         })
+    }
+
+    pub fn ec_balance_rollup(&self) -> crate::ec_rollup::EcBalanceRollup<'_> {
+        crate::ec_rollup::EcBalanceRollup::new(self)
+    }
+
+    pub(crate) fn ec_rollup_state(&self) -> &Arc<Mutex<ExecutionState>> {
+        &self.ec_rollup_state
     }
 
     pub fn pool(&self) -> &PgPool {

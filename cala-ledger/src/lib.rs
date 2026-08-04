@@ -142,9 +142,11 @@ pub mod velocity;
 pub use es_entity;
 
 mod ledger;
+pub mod ec_rollup;
 pub mod outbox;
 
 pub use ledger::*;
+pub use ec_rollup::{EcBalanceProcessor, EcBalanceRollup, EcBalanceRollupService, EcRollupError};
 
 pub mod primitives {
     pub use cala_types::primitives::*;

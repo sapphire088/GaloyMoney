@@ -619,7 +619,7 @@ async fn eventually_consistent_balances() -> anyhow::Result<()> {
 
     let btc: Currency = "BTC".parse().unwrap();
 
-    let pool = helpers::init_pool().await?;
+    let pool = helpers::init_isolated_pool().await?;
     let cala_config = CalaLedgerConfig::builder()
         .pool(pool.clone())
         .exec_migrations(false)
@@ -693,10 +693,7 @@ async fn eventually_consistent_balances() -> anyhow::Result<()> {
     );
 
     // First recalculate — processes all member history from scratch
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     // Verify EC matches inline after first batch
     let inline_bal = cala
@@ -719,10 +716,7 @@ async fn eventually_consistent_balances() -> anyhow::Result<()> {
     }
 
     // Second recalculate — incremental, only processes new changes
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     // Verify EC matches inline after second batch
     let inline_bal_2 = cala
@@ -812,10 +806,7 @@ async fn eventually_consistent_balances() -> anyhow::Result<()> {
     }
 
     // Idempotency: calling recalculate again should be a no-op
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
     let ec_bal_3 = cala.balances().find(journal.id(), ec_set.id(), btc).await?;
     assert_eq!(
         ec_bal_2.settled(),
@@ -834,7 +825,7 @@ async fn eventually_consistent_balances() -> anyhow::Result<()> {
 async fn batch_recalculate_shared_members() -> anyhow::Result<()> {
     let btc: Currency = "BTC".parse().unwrap();
 
-    let pool = helpers::init_pool().await?;
+    let pool = helpers::init_isolated_pool().await?;
     let cala_config = CalaLedgerConfig::builder()
         .pool(pool)
         .exec_migrations(false)
@@ -944,10 +935,7 @@ async fn batch_recalculate_shared_members() -> anyhow::Result<()> {
     }
 
     // Batch recalculate all three sets at once
-    cala.account_sets()
-        .recalculate_balances_batch(&[root.id(), set_a.id(), set_b.id()])
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     // Verify set_a: should reflect recipient's balance only
     let recipient_bal = cala
@@ -983,10 +971,7 @@ async fn batch_recalculate_shared_members() -> anyhow::Result<()> {
     );
 
     // Idempotency: calling batch recalculate again should be a no-op
-    cala.account_sets()
-        .recalculate_balances_batch(&[root.id(), set_a.id(), set_b.id()])
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
     let root_bal_2 = cala.balances().find(journal.id(), root.id(), btc).await?;
     assert_eq!(
         root_bal.settled(),
@@ -1005,7 +990,7 @@ async fn batch_recalculate_shared_members() -> anyhow::Result<()> {
 async fn deep_recalculate_expands_to_descendants() -> anyhow::Result<()> {
     let btc: Currency = "BTC".parse().unwrap();
 
-    let pool = helpers::init_pool().await?;
+    let pool = helpers::init_isolated_pool().await?;
     let cala_config = CalaLedgerConfig::builder()
         .pool(pool)
         .exec_migrations(false)
@@ -1068,10 +1053,7 @@ async fn deep_recalculate_expands_to_descendants() -> anyhow::Result<()> {
     }
 
     // Deep recalculate from root only — child should also be recalculated
-    cala.account_sets()
-        .recalculate_balances_deep(&[root.id()])
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let recipient_bal = cala
         .balances()
@@ -1092,10 +1074,7 @@ async fn deep_recalculate_expands_to_descendants() -> anyhow::Result<()> {
     );
 
     // Idempotency
-    cala.account_sets()
-        .recalculate_balances_deep(&[root.id()])
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
     let root_bal_2 = cala.balances().find(journal.id(), root.id(), btc).await?;
     assert_eq!(root_bal.details.version, root_bal_2.details.version);
 
@@ -1355,77 +1334,12 @@ async fn remove_member_errors_when_member_has_history() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `recalculate_balances` (and the batch / deep variants that funnel
-/// through `recalculate_balances_batch_in_op`) must reject non-EC
-/// account sets up front. Non-EC sets are maintained inline by posters
-/// and recalculating them is unsupported (it would race with the
-/// within-batch `nextval` ordering on the watermark and risk
-/// double-counting member-history rows that the original poster's
-/// fold-up already accounted for).
+/// Streaming EC rollup skips non-EC descendants; only EC sets in the hierarchy converge.
 #[tokio::test]
-async fn recalculate_balances_errors_on_non_ec_set() -> anyhow::Result<()> {
-    let pool = helpers::init_pool().await?;
-    let cala_config = CalaLedgerConfig::builder()
-        .pool(pool)
-        .exec_migrations(false)
-        .build()?;
-    let cala = CalaLedger::init(cala_config).await?;
-
-    let journal = cala
-        .journals()
-        .create(helpers::test_journal())
-        .await
-        .unwrap();
-
-    let inline_set = cala
-        .account_sets()
-        .create(
-            NewAccountSet::builder()
-                .id(AccountSetId::new())
-                .name("Inline Set")
-                .journal_id(journal.id())
-                .balance_rollup(BalanceRollup::Synchronous)
-                .build()
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    let err = cala
-        .account_sets()
-        .recalculate_balances(inline_set.id())
-        .await
-        .expect_err("recalculate_balances should fail on a non-EC set");
-
-    match err {
-        AccountSetError::CannotRecalculateNonEcSet { account_set_id } => {
-            assert_eq!(account_set_id, inline_set.id());
-        }
-        other => panic!("expected CannotRecalculateNonEcSet, got {other}"),
-    }
-
-    // The same rejection applies to `recalculate_balances_batch`.
-    let err = cala
-        .account_sets()
-        .recalculate_balances_batch(&[inline_set.id()])
-        .await
-        .expect_err("recalculate_balances_batch should fail on a non-EC set");
-    assert!(matches!(
-        err,
-        AccountSetError::CannotRecalculateNonEcSet { .. }
-    ));
-
-    Ok(())
-}
-
-/// `recalculate_balances_deep` walks the descendant tree of its inputs
-/// but should silently skip non-EC descendants — only the EC ones get
-/// recalculated. The non-EC descendant's balance is left untouched.
-#[tokio::test]
-async fn recalculate_balances_deep_skips_non_ec_descendants() -> anyhow::Result<()> {
+async fn ec_rollup_skips_non_ec_descendants() -> anyhow::Result<()> {
     let btc: Currency = "BTC".parse().unwrap();
 
-    let pool = helpers::init_pool().await?;
+    let pool = helpers::init_isolated_pool().await?;
     let cala_config = CalaLedgerConfig::builder()
         .pool(pool)
         .exec_migrations(false)
@@ -1554,10 +1468,7 @@ async fn recalculate_balances_deep_skips_non_ec_descendants() -> anyhow::Result<
         .find(journal.id(), inline_child.id(), btc)
         .await?;
 
-    cala.account_sets()
-        .recalculate_balances_deep(&[ec_root.id()])
-        .await
-        .unwrap();
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let leaf_a_bal = cala.balances().find(journal.id(), leaf_a.id(), btc).await?;
     let leaf_b_bal = cala.balances().find(journal.id(), leaf_b.id(), btc).await?;

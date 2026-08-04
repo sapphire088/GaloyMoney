@@ -289,14 +289,8 @@ fn post_and_recalculate_ec_account_set(c: &mut Criterion) {
             .unwrap();
             // Recalculate each set individually — baseline for benchmark #11
             // which exercises the batched form over the same set of ids.
-            cala.account_sets()
-                .recalculate_balances(black_box(sender_set_id))
-                .await
-                .unwrap();
-            cala.account_sets()
-                .recalculate_balances(black_box(recipient_set_id))
-                .await
-                .unwrap();
+            cala.ec_balance_rollup().sync().await.unwrap();
+            cala.ec_balance_rollup().sync().await.unwrap();
         })
     });
 }
@@ -332,10 +326,7 @@ fn post_and_batch_recalculate_ec_account_set(c: &mut Criterion) {
             // Batch recalculate covers all accumulated staleness from this
             // and previous iterations — amortizes recalculation cost over
             // many posts, matching the realistic EC usage pattern.
-            cala.account_sets()
-                .recalculate_balances_batch(black_box(&[sender_set_id, recipient_set_id]))
-                .await
-                .unwrap();
+            cala.ec_balance_rollup().sync().await.unwrap();
         })
     });
 }

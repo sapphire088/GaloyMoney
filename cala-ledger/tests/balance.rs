@@ -312,7 +312,7 @@ async fn list_current_balances_for_account_set() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn list_current_balances_for_eventually_consistent_account_set() -> anyhow::Result<()> {
-    let pool = helpers::init_pool().await?;
+    let pool = helpers::init_isolated_pool().await?;
     let cala_config = CalaLedgerConfig::builder()
         .pool(pool)
         .exec_migrations(false)
@@ -392,9 +392,7 @@ async fn list_current_balances_for_eventually_consistent_account_set() -> anyhow
     let ec_before_recalc = balances_by_currency(ec_before_recalc);
     assert!(ec_before_recalc.is_empty());
 
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await?;
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let ec_balances = cala
         .balances()

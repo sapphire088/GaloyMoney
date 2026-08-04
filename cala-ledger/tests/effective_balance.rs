@@ -385,7 +385,7 @@ async fn list_cumulative_balances_for_accounts() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn list_cumulative_balances_for_account_sets() -> anyhow::Result<()> {
-    let pool = helpers::init_pool().await?;
+    let pool = helpers::init_isolated_pool().await?;
     let cala_config = CalaLedgerConfig::builder()
         .pool(pool)
         .exec_migrations(false)
@@ -541,9 +541,7 @@ async fn list_cumulative_balances_for_account_sets() -> anyhow::Result<()> {
     let ec_before_recalc = balances_by_currency(ec_before_recalc);
     assert!(ec_before_recalc.is_empty());
 
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await?;
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let ec_balances = cala
         .balances()
@@ -747,7 +745,7 @@ async fn list_range_balances_for_accounts() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn list_range_balances_for_account_sets() -> anyhow::Result<()> {
-    let pool = helpers::init_pool().await?;
+    let pool = helpers::init_isolated_pool().await?;
     let cala_config = CalaLedgerConfig::builder()
         .pool(pool)
         .exec_migrations(false)
@@ -934,9 +932,7 @@ async fn list_range_balances_for_account_sets() -> anyhow::Result<()> {
     let ec_before_recalc = ranges_by_currency(ec_before_recalc);
     assert!(ec_before_recalc.is_empty());
 
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await?;
+    helpers::sync_ec_balances_concurrent(&cala).await?;
 
     let ec_ranges = cala
         .balances()
@@ -1062,10 +1058,7 @@ async fn ec_account_set_effective_balance_recalculation() -> anyhow::Result<()> 
     );
 
     // --- Recalculate ---
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances(&cala).await?;
 
     // EC set effective balances should now match inline at each date
     let ec_d1 = cala
@@ -1113,10 +1106,7 @@ async fn ec_account_set_effective_balance_recalculation() -> anyhow::Result<()> 
     );
 
     // --- Idempotency: recalculate again should be a no-op ---
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances(&cala).await?;
     let ec_d2_again = cala
         .balances()
         .effective()
@@ -1139,10 +1129,7 @@ async fn ec_account_set_effective_balance_recalculation() -> anyhow::Result<()> 
         .await
         .unwrap();
 
-    cala.account_sets()
-        .recalculate_balances(ec_set.id())
-        .await
-        .unwrap();
+    helpers::sync_ec_balances(&cala).await?;
 
     // date1 cumulative should still be 1290 (only 1 tx at or before date1)
     let ec_d1_after = cala

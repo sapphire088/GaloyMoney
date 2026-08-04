@@ -927,44 +927,56 @@ impl AccountSetRepo {
         })
     }
 
-    /// Walk the descendant account sets of `account_set_ids` transitively
-    /// and return the ones whose underlying account is
-    /// `eventually_consistent = TRUE`. Non-EC descendants are filtered
-    /// out at the SQL level so callers (the recalc deep walk) don't try
-    /// to recalc them.
-    #[instrument(
-        level = "debug",
-        name = "account_set.find_all_ec_descendant_set_ids",
-        skip_all,
-        err(level = "warn")
-    )]
-    pub async fn find_all_ec_descendant_set_ids(
+    pub async fn find_ec_owning_set_ids(
         &self,
-        op: &mut impl es_entity::AtomicOperation,
-        account_set_ids: &[AccountSetId],
+        journal_id: JournalId,
+        member_account_id: AccountId,
     ) -> Result<Vec<AccountSetId>, AccountSetError> {
-        let rows = sqlx::query!(
+        let rows = sqlx::query_as::<_, (AccountSetId,)>(
             r#"
-            WITH RECURSIVE descendants AS (
-                SELECT member_account_set_id AS id
-                FROM cala_account_set_member_account_sets
-                WHERE account_set_id = ANY($1)
-                UNION
-                SELECT m.member_account_set_id
-                FROM cala_account_set_member_account_sets m
-                JOIN descendants d ON d.id = m.account_set_id
-            )
-            SELECT d.id AS "id!: AccountSetId"
-            FROM descendants d
-            JOIN cala_accounts a ON a.id = d.id
-            WHERE a.eventually_consistent = TRUE
+            SELECT DISTINCT m.account_set_id
+            FROM cala_account_set_member_accounts m
+            JOIN cala_account_sets s ON s.id = m.account_set_id AND s.journal_id = $1
+            JOIN cala_accounts a ON a.id = m.account_set_id
+            WHERE m.member_account_id = $2
+              AND a.eventually_consistent = TRUE
             "#,
-            account_set_ids as &[AccountSetId],
         )
-        .fetch_all(op.as_executor())
+        .bind(journal_id)
+        .bind(member_account_id)
+        .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows.into_iter().map(|r| r.id).collect())
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    pub async fn find_ec_ancestor_set_ids(
+        &self,
+        journal_id: JournalId,
+        member_id: AccountId,
+    ) -> Result<Vec<AccountSetId>, AccountSetError> {
+        let rows = sqlx::query_as::<_, (AccountSetId,)>(
+            r#"
+            WITH RECURSIVE chain AS (
+                SELECT $2::uuid AS id
+                UNION
+                SELECT m.account_set_id
+                FROM cala_account_set_member_account_sets m
+                JOIN chain c ON c.id = m.member_account_set_id
+            )
+            SELECT DISTINCT c.id
+            FROM chain c
+            JOIN cala_account_sets s ON s.id = c.id AND s.journal_id = $1
+            JOIN cala_accounts a ON a.id = c.id
+            WHERE a.eventually_consistent = TRUE
+            "#,
+        )
+        .bind(journal_id)
+        .bind(uuid::Uuid::from(member_id))
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     async fn publish(
